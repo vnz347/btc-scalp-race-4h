@@ -32,6 +32,14 @@ holds up in both halves of that window):
   after 15 bars. These are small, deliberately cheap trades whose job
   is to keep the bot active; on the dev window they cost about $2.50
   over 1,440 bars while adding roughly 25 trades.
+* Catch-up scalps. The range gate above is the weak point in a quiet
+  race window: if the range stays under 30 bps for hours, no scalp
+  ever fires and the 20-trade guardrail is at risk. So when the bot
+  is badly behind pace (6 trades further behind than the slack above
+  already allows), it also buys a deeper 5-minute dip of 25 bps or
+  more with no range requirement, same 150 USDC size and exits. The
+  deeper dip pays for the missing range filter with a better entry
+  price; it fires rarely, only when the pace insurance is failing.
 
 Everything is deterministic: no randomness, no wall clock, no network,
 no files outside the repository. All decisions use only the bars the
@@ -76,6 +84,11 @@ ACT_STOP_BPS = 20
 ACT_HOLD_BARS = 15
 PACE_DIV = 12                       # one trade per this many bars seen
 PACE_SLACK = 2
+# Catch-up scalps: fire on a deeper dip with no range requirement
+# when the bot is this many trades further behind pace than the
+# slack above already allows.
+ACT_CATCHUP_DIP_BPS = 25
+PACE_CATCHUP_SLACK = 6
 
 CORE_COOLDOWN = 5                   # bars to wait after a core exit
 ACT_COOLDOWN = 1                    # bars to wait after a scalp exit
@@ -211,9 +224,14 @@ class Bot:
             order = self._buy(state, CORE_SIZE)
             return [order] if order else []
 
-        pace_behind = self.trades < (len(self.closes) / PACE_DIV) - PACE_SLACK
+        pace_target = len(self.closes) / PACE_DIV - PACE_SLACK
+        pace_behind = self.trades < pace_target
         dip = (close / self.closes[-6] - 1) * 10_000 <= -ACT_DIP_BPS
-        if pace_behind and rng >= ACT_VOL_BPS and dip:
+        deep_dip = (close / self.closes[-6] - 1) * 10_000 <= -ACT_CATCHUP_DIP_BPS
+        badly_behind = self.trades < pace_target - PACE_CATCHUP_SLACK
+        scalp_now = pace_behind and (
+            (rng >= ACT_VOL_BPS and dip) or (badly_behind and deep_dip))
+        if scalp_now:
             self.hold = 0
             self.peak = close
             self.mode = "act"
